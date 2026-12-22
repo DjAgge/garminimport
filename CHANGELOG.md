@@ -72,6 +72,12 @@ agent); the older entries are the history of the upstream repository
   and training recommendations, processing via third-party AI APIs, data retention, rate limits,
   attributes/activities not included in responses); reviewed as no breaking API change, so no
   export code change was needed
+- added: `studio/` with a scheduled Garmin API monitor on Mistral Studio (agent + workflow, daily
+  schedule): the agent runs `tools/api_monitor.py --probe-set public,docs` in a sandbox, reviews
+  detected changes itself and opens baseline PRs or issues; merging is only possible through the
+  deterministic `studio/agent/scripts/merge_guard.py` (exclusively `tools/docs_baseline.json` /
+  `CHANGELOG.md` PRs with green checks), everything else stays for review; runs parallel to the
+  CI monitor until stable
 
 
 ## Unreleased
