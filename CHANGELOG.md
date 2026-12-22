@@ -66,6 +66,12 @@ agent); the older entries are the history of the upstream repository
   answer (a list when weight data exists, an object when there is none); the .properties probes
   now say in their detail that Garmin serves the sign-in page for the /modern assets without a web
   session (the export then falls back to the raw type keys)
+- changed: documentation baseline `tools/docs_baseline.json` updated for the revised Garmin Connect
+  Personal API FAQ page (`gc-personal-faq`, detected by the weekly monitor on 2026-12-21): Garmin
+  added six new FAQ entries (private cloud storage of API key and data, derived performance metrics
+  and training recommendations, processing via third-party AI APIs, data retention, rate limits,
+  attributes/activities not included in responses); reviewed as no breaking API change, so no
+  export code change was needed
 
 
 ## Unreleased
