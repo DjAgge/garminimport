@@ -78,6 +78,9 @@ agent); the older entries are the history of the upstream repository
   deterministic `studio/agent/scripts/merge_guard.py` (exclusively `tools/docs_baseline.json` /
   `CHANGELOG.md` PRs with green checks), everything else stays for review; runs parallel to the
   CI monitor until stable
+- fixed: the scheduled Studio monitor now derives its default job ID with the deterministic
+  `workflow.now()` instead of `date.today()`; the previous call was rejected by the workflow
+  sandbox for empty schedule inputs, leaving the first scheduled run stuck and skipping later runs
 
 
 ## Unreleased
