@@ -12,7 +12,7 @@ Mistral Studio.
 """
 
 import os
-from datetime import date, timedelta
+from datetime import timedelta
 
 from pydantic import BaseModel
 
@@ -56,5 +56,5 @@ async def run_scheduled_monitor(job: str) -> str:
 class GarminMonitorWorkflow:
     @workflows.workflow.entrypoint
     async def run(self, input: MonitorInput) -> str:
-        job = input.job or f"garmin-monitor-{date.today().isoformat()}"
+        job = input.job or f"garmin-monitor-{workflows.workflow.now().date().isoformat()}"
         return await run_scheduled_monitor(job)
