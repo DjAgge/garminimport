@@ -34,9 +34,7 @@ Description:    Monitors the Garmin Connect API for changes, so that API
                 code 1 and notifies:
 
                 - a deduplicated GitHub issue in the repository when
-                  GITHUB_TOKEN is set (in GitHub Actions the automatic
-                  GITHUB_TOKEN with "issues: write" works; on the NAS use a
-                  fine-grained PAT with issues:write)
+                  GITHUB_TOKEN is set (use a fine-grained PAT with issues:write)
                 - a webhook when MONITOR_WEBHOOK_URL is set (receives the JSON
                   report)
 

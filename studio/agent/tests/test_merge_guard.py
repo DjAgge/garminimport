@@ -37,7 +37,7 @@ def test_denies_code_changes():
 
 
 def test_denies_workflow_and_dependency_changes():
-    for path in (".github/workflows/api-monitor.yml", "requirements.txt", "studio/agent/main.py"):
+    for path in (".github/workflows/python-app.yml", "requirements.txt", "studio/agent/main.py"):
         allowed, _ = decide(files=[path], checks=["success"], draft=False, mergeable=True)
         assert not allowed, path
 

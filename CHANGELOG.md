@@ -96,6 +96,10 @@ agent); the older entries are the history of the upstream repository
 - fixed: the scheduled Studio monitor now derives its default job ID with the deterministic
   `workflow.now()` instead of `date.today()`; the previous call was rejected by the workflow
   sandbox for empty schedule inputs, leaving the first scheduled run stuck and skipping later runs
+- changed: removed the legacy daily NAS monitor invocation and weekly GitHub Actions workflow after
+  the scheduled Studio monitor became stable; `tools/api_monitor.py` remains in use by the Studio agent
+  (`public,docs`) and for manual authenticated checks, eliminating duplicate reports and the NAS
+  `.properties` HTML warnings
 
 
 ## Unreleased

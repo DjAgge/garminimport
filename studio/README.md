@@ -55,8 +55,10 @@ mistral agents deploy . --name garmin-api-monitor-agent --hardened
 #    catchup window 1 h) for workflow "garmin-monitor-daily".
 ```
 
-Keep `.github/workflows/api-monitor.yml` running in parallel until 2–3
-scheduled Studio runs were stable, then disable it.
+The former weekly GitHub Actions workflow and the monitor invocation in
+`tools/run_daily.sh` were removed after stable Studio runs. `tools/api_monitor.py`
+remains required by the agent. The schedule covers `public,docs`; authenticated
+`auth` probes are manual only.
 
 ## Local development
 
