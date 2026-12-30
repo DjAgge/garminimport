@@ -18,6 +18,10 @@ agent); the older entries are the history of the upstream repository
 - added: new option `--health DAYS` to export the daily health data (steps,
   stress, intensity minutes, hydration, sleep score, HRV, weight, daily
   summary, sleep data, body battery) of the last DAYS days as JSON files
+- added: import detailed daily sleep data into the Budibase daily rows as
+  `sleep_` fields; Garmin time series such as sleep levels and movement are
+  preserved as JSON strings; missing columns and fields are added to existing
+  tables and rows without overwriting current values
 - changed: error messages for failed login or export requests now include
   Garmin's response body for easier diagnosis
 - fixed: fetch the daily summary from Garmin's `usersummary-service/v2/dailysummaries`
