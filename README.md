@@ -282,14 +282,23 @@ REST API:
 - everything is combined into **one row per calendar day** in one table
   ("Health Daily"), so the data is uniformly day-based
 - included per day: the daily summary (steps, calories, resting heart rate,
-  body battery, ...), stress, intensity minutes, hydration, sleep score, HRV
-  and **at most one weight measurement per day** (the last one of the day)
+  body battery, ...), stress, intensity minutes, hydration, sleep score,
+  detailed sleep data, HRV and **at most one weight measurement per day** (the
+  last one of the day)
 - fields from the range statistics are prefixed with their source (e.g.
   `stress_avg`, `sleepScore_value`, `hrv_lastNightAvg`), weight fields with
-  `weight_` (e.g. `weight_weight`, `weight_bmi`)
-- the table and its columns are created automatically if they do not exist
+  `weight_` (e.g. `weight_weight`, `weight_bmi`) and detailed sleep fields with
+  `sleep_` (e.g. `sleep_sleepTimeSeconds`, `sleep_deepSleepSeconds`,
+  `sleep_remSleepSeconds`)
+- the detailed sleep response is read from `daily/<date>_sleep.json`; fields
+  from `dailySleepDTO` are flattened into the `sleep_` columns, while time
+  series such as `sleepLevels` and `sleepMovement` are stored as JSON strings
+  in columns like `sleep_sleepLevels` because each day has only one row
+- the table and its columns are created automatically if they do not exist;
+  missing columns are also added to an existing table
 - rows carry an `importKey` (`daily:<date>`); repeated runs never import
-  duplicates
+  duplicates, and only fields missing or null in an existing row are added
+  without overwriting its current values
 
 Configuration is done via environment variables (`BUDIBASE_URL`,
 `BUDIBASE_API_KEY`, `EXPORT_DIR`, see the script header for all options); set
