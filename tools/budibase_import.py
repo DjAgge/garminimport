@@ -20,8 +20,10 @@ Description:    Imports the health data exported by gcexport.py --health into
                 sleep data and at most ONE weight measurement per day (the
                 last one of the day). Range fields are prefixed with their
                 source (e.g. "stress_"), sleep fields with "sleep_" and weight
-                fields with "weight_". Sleep time series are stored as JSON
-                strings because there is only one row per calendar day.
+                fields with "weight_". Known sleep durations are converted from
+                seconds to decimal hours and renamed from "...Seconds" to
+                "...Hours". Sleep time series are stored as JSON strings because
+                there is only one row per calendar day.
 
 Configuration via environment variables:
 
@@ -295,8 +297,20 @@ def load_daily_summaries():
     return summaries
 
 
+SLEEP_DURATION_FIELD_MAP = {
+    'sleepTimeSeconds': 'sleepTimeHours',
+    'napTimeSeconds': 'napTimeHours',
+    'deepSleepSeconds': 'deepSleepHours',
+    'lightSleepSeconds': 'lightSleepHours',
+    'remSleepSeconds': 'remSleepHours',
+    'awakeSleepSeconds': 'awakeSleepHours',
+    'unmeasurableSleepSeconds': 'unmeasurableSleepHours',
+    'unmeasurableSeconds': 'unmeasurableSleepHours',
+}
+
+
 def flatten_sleep_data(data, path=()):
-    """Flatten a daily sleep response, keeping time series as JSON strings."""
+    """Flatten sleep data, converting known durations to hours and time series to JSON strings."""
     flat = {}
     for key, value in data.items():
         if key == 'calendarDate':
@@ -311,6 +325,9 @@ def flatten_sleep_data(data, path=()):
         elif isinstance(value, list):
             flat[column] = json.dumps(value, separators=(',', ':'), sort_keys=True)
         elif isinstance(value, SCALAR_TYPES):
+            if not path and key in SLEEP_DURATION_FIELD_MAP and isinstance(value, (int, float)) and not isinstance(value, bool):
+                column = 'sleep_' + SLEEP_DURATION_FIELD_MAP[key]
+                value = value / 3600
             flat[column] = value
     return flat
 

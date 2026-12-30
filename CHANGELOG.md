@@ -23,6 +23,9 @@ agent); the older entries are the history of the upstream repository
   preserved as JSON strings; missing columns and fields are added to existing
   tables and rows without overwriting current values, including when using
   explicit table IDs and dual-write targets
+- changed: known sleep duration fields are now imported as **decimal hours** in
+  `...Hours` columns instead of seconds; the raw JSON export remains unchanged
+  and existing `...Seconds` columns in Budibase are retained
 - changed: the Python application workflow now also runs for pushes to
   `develop` and pull requests targeting `develop`, in addition to the existing
   `master` and `feature/**` triggers

@@ -293,8 +293,12 @@ REST API:
   `weight_` (e.g. `weight_weight`, `weight_bmi`); the body mass fields
   (`weight_weight`, `weight_weightDelta`, `weight_boneMass`,
   `weight_muscleMass`) are converted from grams to **kilograms**
-- detailed sleep fields use the `sleep_` prefix (e.g. `sleep_sleepTimeSeconds`,
-  `sleep_deepSleepSeconds`, `sleep_remSleepSeconds`)
+- detailed sleep fields use the `sleep_` prefix; known durations are converted
+  from seconds to **decimal hours** and renamed from `...Seconds` to `...Hours`
+  (e.g. `sleep_sleepTimeHours`, `sleep_deepSleepHours`, `sleep_remSleepHours`)
+- the raw JSON export remains unchanged in seconds; existing `...Seconds`
+  columns in Budibase are retained, while new imports populate the `...Hours`
+  columns
 - the detailed sleep response is read from `daily/<date>_sleep.json`; fields
   from `dailySleepDTO` are flattened into the `sleep_` columns, while time
   series such as `sleepLevels` and `sleepMovement` are stored as JSON strings
