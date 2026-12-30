@@ -16,10 +16,12 @@ Description:    Imports the health data exported by gcexport.py --health into
                 Everything is combined into ONE row per calendar day in one
                 table: the daily summary (steps, calories, resting heart
                 rate, body battery, ...) plus the range statistics (stress,
-                intensity minutes, hydration, sleep score, HRV) plus at most
-                ONE weight measurement per day (the last one of the day).
-                Range fields are prefixed with their source (e.g. "stress_"),
-                weight fields with "weight_".
+                intensity minutes, hydration, sleep score, HRV), detailed
+                sleep data and at most ONE weight measurement per day (the
+                last one of the day). Range fields are prefixed with their
+                source (e.g. "stress_"), sleep fields with "sleep_" and weight
+                fields with "weight_". Sleep time series are stored as JSON
+                strings because there is only one row per calendar day.
 
 Configuration via environment variables:
 
@@ -44,8 +46,9 @@ For dual-write, both table IDs are mandatory so rows cannot accidentally be
 imported into a same-named duplicate table. No app publish is performed.
 
 The table is created automatically if it does not exist yet (columns are
-inferred from the JSON data). Rows are identified by an 'importKey' column so
-that repeated daily runs never create duplicates.
+inferred from the JSON data), and missing columns are added to existing tables.
+Rows are identified by an 'importKey' column so that repeated daily runs never
+create duplicates; only fields missing or null in an existing row are added.
 """
 
 import json
@@ -99,21 +102,8 @@ def api(method, path, json_body=None, app_id=None):
     return resp.json() if resp.text else {}
 
 
-def ensure_table(table_name, rows, app_id=None, table_id=None):
-    """
-    Return the configured or matching table ID, creating the table with a
-    schema inferred from *rows* if it does not exist yet.
-    """
-    if table_id:
-        return table_id
-    if DRY_RUN:
-        return f'dry-run-{table_name}'
-    target_app_id = app_id or APP_ID
-    result = api('POST', '/tables/search', {'name': table_name}, app_id=target_app_id)
-    for table in result.get('data', []):
-        if table['name'] == table_name:
-            return table['_id']
-
+def schema_for_rows(rows):
+    """Infer a Budibase schema from the fields present in *rows*."""
     schema = {}
     for row in rows:
         for key, value in row.items():
@@ -124,13 +114,52 @@ def ensure_table(table_name, rows, app_id=None, table_id=None):
                     schema[key] = {'type': 'number', 'name': key}
                 else:
                     schema[key] = {'type': 'string', 'name': key}
+    return schema
+
+
+def _update_table_schema(table, table_name, table_id, schema, app_id):
+    """Add fields missing from *schema* to an existing table."""
+    existing_schema = table.get('schema')
+    if not isinstance(existing_schema, dict):
+        raise BudibaseException(f'Could not read the schema of Budibase table {table_id}')
+    missing = {key: value for key, value in schema.items() if key not in existing_schema}
+    if missing:
+        updated_schema = {**existing_schema, **missing}
+        body = {'name': table.get('name', table_name), 'schema': updated_schema}
+        if table.get('primaryDisplay'):
+            body['primaryDisplay'] = table['primaryDisplay']
+        logging.info('Adding %d columns to Budibase table %s (id %s, app %s)', len(missing), table_name, table_id, app_id)
+        api('PUT', f'/tables/{table_id}', body, app_id=app_id)
+    return table_id
+
+
+def ensure_table(table_name, rows, app_id=None, table_id=None):
+    """Return the target table ID, creating the table or adding missing columns."""
+    if DRY_RUN:
+        return table_id or f'dry-run-{table_name}'
+    target_app_id = app_id or APP_ID
+    schema = schema_for_rows(rows)
+    if table_id:
+        table = api('GET', f'/tables/{table_id}', app_id=target_app_id).get('data', {})
+        return _update_table_schema(table, table_name, table_id, schema, target_app_id)
+
+    result = api('POST', '/tables/search', {'name': table_name}, app_id=target_app_id)
+    for table in result.get('data', []):
+        if table['name'] != table_name:
+            continue
+        target_table_id = table['_id']
+        if table.get('schema') is None:
+            details = api('GET', f'/tables/{target_table_id}', app_id=target_app_id).get('data', {})
+            table.update(details)
+        return _update_table_schema(table, table_name, target_table_id, schema, target_app_id)
+
     logging.info('Creating Budibase table %s with %d columns in app %s', table_name, len(schema), target_app_id)
     return api('POST', '/tables', {'name': table_name, 'schema': schema}, app_id=target_app_id)['data']['_id']
 
 
-def existing_import_keys(table_id, app_id=None):
-    """Return the set of 'importKey' values already present in the table."""
-    keys = set()
+def existing_import_rows(table_id, app_id=None):
+    """Return existing rows keyed by their 'importKey' value."""
+    rows = {}
     search_after = None
     while True:
         body = {'query': {}, 'limit': 1000}
@@ -139,25 +168,39 @@ def existing_import_keys(table_id, app_id=None):
         result = api('POST', f'/tables/{table_id}/rows/search', body, app_id=app_id)
         for row in result.get('data', []):
             if 'importKey' in row:
-                keys.add(row['importKey'])
+                rows[row['importKey']] = row
         if not result.get('hasNextPage'):
-            return keys
+            return rows
         search_after = result.get('bookmark')
 
 
+def existing_import_keys(table_id, app_id=None):
+    """Return the set of 'importKey' values already present in the table."""
+    return set(existing_import_rows(table_id, app_id))
+
+
 def import_rows(table_name, rows, app_id=None, table_id=None):
-    """Import *rows* into one app/table, skipping rows whose importKey exists."""
+    """Import new rows and add fields missing from existing daily rows."""
     if not rows:
         logging.info('No rows to import into %s', table_name)
         return
     target_app_id = app_id or APP_ID
     target_table_id = ensure_table(table_name, rows, target_app_id, table_id)
-    existing = existing_import_keys(target_table_id, target_app_id) if not DRY_RUN else set()
-    new_rows = [row for row in rows if row['importKey'] not in existing]
+    existing = existing_import_rows(target_table_id, target_app_id) if not DRY_RUN else {}
+    new_rows = []
+    updates = []
+    for row in rows:
+        existing_row = existing.get(row['importKey'])
+        if existing_row is None:
+            new_rows.append(row)
+            continue
+        missing = {key: value for key, value in row.items() if key not in existing_row or existing_row[key] is None}
+        if missing and existing_row.get('_id'):
+            updates.append((existing_row['_id'], missing))
     logging.info(
-        'Importing %d of %d rows into table %s (id %s, app %s)',
+        'Importing %d new rows and updating %d existing rows into table %s (id %s, app %s)',
         len(new_rows),
-        len(rows),
+        len(updates),
         table_name,
         target_table_id,
         target_app_id,
@@ -167,6 +210,8 @@ def import_rows(table_name, rows, app_id=None, table_id=None):
             logging.info('Dry run, would import: %s', row['importKey'])
         else:
             api('POST', f'/tables/{target_table_id}/rows', row, app_id=target_app_id)
+    for row_id, fields in updates:
+        api('PUT', f'/tables/{target_table_id}/rows/{row_id}', fields, app_id=target_app_id)
 
 
 def add_prefixed_scalars(target, prefix, data):
@@ -250,6 +295,46 @@ def load_daily_summaries():
     return summaries
 
 
+def flatten_sleep_data(data, path=()):
+    """Flatten a daily sleep response, keeping time series as JSON strings."""
+    flat = {}
+    for key, value in data.items():
+        if key == 'calendarDate':
+            continue
+        if not path and key == 'dailySleepDTO' and isinstance(value, dict):
+            flat.update(flatten_sleep_data(value, path))
+            continue
+        full_path = path + (key,)
+        column = 'sleep_' + '_'.join(full_path)
+        if isinstance(value, dict):
+            flat.update(flatten_sleep_data(value, full_path))
+        elif isinstance(value, list):
+            flat[column] = json.dumps(value, separators=(',', ':'), sort_keys=True)
+        elif isinstance(value, SCALAR_TYPES):
+            flat[column] = value
+    return flat
+
+
+def load_sleep_entries():
+    """Read the per-day detailed sleep JSONs; returns {calendarDate: fields}."""
+    entries = {}
+    for filename in sorted(glob(os.path.join(EXPORT_DIR, 'health', 'daily', '*_sleep.json'))):
+        with open(filename, encoding='utf-8') as sleep_json:
+            data = json.load(sleep_json)
+        if not isinstance(data, dict) or not data:
+            continue
+        daily_sleep = data.get('dailySleepDTO')
+        if not isinstance(daily_sleep, dict):
+            daily_sleep = {}
+        day = daily_sleep.get('calendarDate') or data.get('calendarDate')
+        if not day:
+            day = os.path.basename(filename)[: -len('_sleep.json')]
+        fields = flatten_sleep_data(data)
+        if day and fields:
+            entries[day] = fields
+    return entries
+
+
 def _range_files(filename):
     """
     Yield every copy of a range JSON: the archived ones first (oldest first,
@@ -328,6 +413,7 @@ def load_daily_rows():
     sources = [load_daily_summaries()]
     for prefix, filename in RANGE_FILES.items():
         sources.append(load_range_entries(prefix, filename))
+    sources.append(load_sleep_entries())
     sources.append(load_weight_per_day())
 
     for source in sources:
@@ -369,7 +455,8 @@ def main():
     if not rows:
         sys.exit(
             f'No health rows with a calendarDate found under {os.path.join(EXPORT_DIR, "health")!r} '
-            '(looked for daily/*_daily_summary.json and the range JSONs); no table was created in Budibase'
+            '(looked for daily/*_daily_summary.json, daily/*_sleep.json and the range JSONs); '
+            'no table was created in Budibase'
         )
     logging.info('Found %d day(s) of health data', len(rows))
     for app_id, table_id in targets:
