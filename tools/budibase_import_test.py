@@ -149,9 +149,14 @@ def test_import_rows_creates_table_and_posts_rows(export_dir, monkeypatch):
 
 def test_import_rows_uses_explicit_app_and_table_id(export_dir, monkeypatch):
     calls = []
+    monkeypatch.setattr(budibase_import, 'EXPORT_DIR', str(export_dir))
+    rows = budibase_import.load_daily_rows()
+    schema = budibase_import.schema_for_rows(rows)
 
     def fake_api(method, path, json_body=None, app_id=None):
         calls.append((method, path, app_id))
+        if method == 'GET' and path == '/tables/ta_explicit':
+            return {'data': {'_id': 'ta_explicit', 'name': 'Health Daily', 'schema': schema}}
         if path == '/tables/ta_explicit/rows/search':
             return {'data': [], 'hasNextPage': False}
         if method == 'POST' and path == '/tables/ta_explicit/rows':
@@ -160,10 +165,9 @@ def test_import_rows_uses_explicit_app_and_table_id(export_dir, monkeypatch):
 
     monkeypatch.setattr(budibase_import, 'api', fake_api)
     monkeypatch.setattr(budibase_import, 'DRY_RUN', False)
-    monkeypatch.setattr(budibase_import, 'EXPORT_DIR', str(export_dir))
-    rows = budibase_import.load_daily_rows()
     budibase_import.import_rows('Health Daily', rows, app_id='app_prod', table_id='ta_explicit')
     assert calls == [
+        ('GET', '/tables/ta_explicit', 'app_prod'),
         ('POST', '/tables/ta_explicit/rows/search', 'app_prod'),
         ('POST', '/tables/ta_explicit/rows', 'app_prod'),
     ]
@@ -215,3 +219,198 @@ def test_main_exits_loudly_when_no_health_rows(tmp_path, monkeypatch):
     monkeypatch.setattr(budibase_import, 'APP_ID', 'app_dev_xyz')
     with pytest.raises(SystemExit):
         budibase_import.main()
+
+
+def test_flatten_sleep_data_keeps_summary_and_time_series():
+    data = {
+        'dailySleepDTO': {
+            'calendarDate': '2026-11-10',
+            'sleepTimeSeconds': 25200,
+            'deepSleepSeconds': 3600,
+            'sleepNeed': {'rem': 5400},
+        },
+        'remSleepData': True,
+        'sleepLevels': [{'startGMT': '2026-11-09T22:00:00.0', 'activityLevel': 2}],
+        'wellnessSpO2SleepSummaryDTO': {'averageSpO2': 96},
+        'unavailable': None,
+    }
+
+    flat = budibase_import.flatten_sleep_data(data)
+
+    assert flat['sleep_sleepTimeSeconds'] == 25200
+    assert flat['sleep_deepSleepSeconds'] == 3600
+    assert flat['sleep_sleepNeed_rem'] == 5400
+    assert flat['sleep_remSleepData'] is True
+    assert json.loads(flat['sleep_sleepLevels']) == data['sleepLevels']
+    assert flat['sleep_wellnessSpO2SleepSummaryDTO_averageSpO2'] == 96
+    assert 'sleep_calendarDate' not in flat
+    assert 'sleep_unavailable' not in flat
+
+
+def test_load_sleep_entries_uses_dto_date_and_filename_fallback(tmp_path, monkeypatch):
+    daily = tmp_path / 'health' / 'daily'
+    daily.mkdir(parents=True)
+    (daily / '2026-11-10_sleep.json').write_text(
+        json.dumps({'dailySleepDTO': {'calendarDate': '2026-11-10', 'sleepTimeSeconds': 25200}}),
+        encoding='utf-8',
+    )
+    (daily / '2026-11-09_sleep.json').write_text(
+        json.dumps({'remSleepData': False, 'sleepMovement': []}),
+        encoding='utf-8',
+    )
+    (daily / '2026-11-08_sleep.json').write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(budibase_import, 'EXPORT_DIR', str(tmp_path))
+
+    entries = budibase_import.load_sleep_entries()
+
+    assert entries['2026-11-10']['sleep_sleepTimeSeconds'] == 25200
+    assert entries['2026-11-09']['sleep_remSleepData'] is False
+    assert entries['2026-11-09']['sleep_sleepMovement'] == '[]'
+    assert '2026-11-08' not in entries
+
+
+def test_load_daily_rows_combines_detailed_sleep(tmp_path, monkeypatch):
+    daily = tmp_path / 'health' / 'daily'
+    daily.mkdir(parents=True)
+    (daily / '2026-11-10_daily_summary.json').write_text(
+        json.dumps({'calendarDate': '2026-11-10', 'movement': {'steps': {'value': 17556}}}),
+        encoding='utf-8',
+    )
+    (daily / '2026-11-10_sleep.json').write_text(
+        json.dumps(
+            {
+                'dailySleepDTO': {'calendarDate': '2026-11-10', 'remSleepSeconds': 5400},
+                'sleepLevels': [{'activityLevel': 3}],
+            }
+        ),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(budibase_import, 'EXPORT_DIR', str(tmp_path))
+
+    rows = budibase_import.load_daily_rows()
+
+    assert len(rows) == 1
+    assert rows[0]['calendarDate'] == '2026-11-10'
+    assert rows[0]['steps'] == 17556
+    assert rows[0]['sleep_remSleepSeconds'] == 5400
+    assert json.loads(rows[0]['sleep_sleepLevels']) == [{'activityLevel': 3}]
+    assert rows[0]['importKey'] == 'daily:2026-11-10'
+
+
+def test_ensure_table_adds_missing_columns_without_replacing_schema(monkeypatch):
+    calls = []
+    existing_schema = {'steps': {'type': 'number', 'name': 'steps'}}
+
+    def fake_api(method, path, json_body=None, app_id=None):
+        calls.append((method, path, json_body, app_id))
+        if path == '/tables/search':
+            return {'data': [{'_id': 'ta_1', 'name': 'Health Daily', 'schema': existing_schema}]}
+        if method == 'PUT' and path == '/tables/ta_1':
+            return {'data': {}}
+        raise AssertionError(f'unexpected API call: {method} {path}')
+
+    monkeypatch.setattr(budibase_import, 'api', fake_api)
+    monkeypatch.setattr(budibase_import, 'DRY_RUN', False)
+
+    table_id = budibase_import.ensure_table(
+        'Health Daily',
+        [{'steps': 100, 'sleep_deepSleepSeconds': 3600, 'sleep_sleepLevels': '[]'}],
+        app_id='app_dev',
+    )
+
+    assert table_id == 'ta_1'
+    update = next(call for call in calls if call[0] == 'PUT')
+    assert update[2]['name'] == 'Health Daily'
+    assert update[2]['schema']['steps'] == existing_schema['steps']
+    assert update[2]['schema']['sleep_deepSleepSeconds'] == {'type': 'number', 'name': 'sleep_deepSleepSeconds'}
+    assert update[2]['schema']['sleep_sleepLevels'] == {'type': 'string', 'name': 'sleep_sleepLevels'}
+    assert update[3] == 'app_dev'
+
+
+def test_ensure_table_uses_explicit_id_and_app_for_schema_update(monkeypatch):
+    calls = []
+
+    def fake_api(method, path, json_body=None, app_id=None):
+        calls.append((method, path, app_id, json_body))
+        if method == 'GET' and path == '/tables/ta_prod':
+            return {
+                'data': {
+                    '_id': 'ta_prod',
+                    'name': 'Health Daily',
+                    'schema': {'steps': {'type': 'number', 'name': 'steps'}},
+                }
+            }
+        if method == 'PUT' and path == '/tables/ta_prod':
+            return {'data': {}}
+        raise AssertionError(f'unexpected API call: {method} {path}')
+
+    monkeypatch.setattr(budibase_import, 'api', fake_api)
+    monkeypatch.setattr(budibase_import, 'DRY_RUN', False)
+
+    table_id = budibase_import.ensure_table(
+        'Health Daily',
+        [{'steps': 100, 'sleep_deepSleepSeconds': 3600}],
+        app_id='app_prod',
+        table_id='ta_prod',
+    )
+
+    assert table_id == 'ta_prod'
+    assert calls[0][:3] == ('GET', '/tables/ta_prod', 'app_prod')
+    update = next(call for call in calls if call[0] == 'PUT')
+    assert update[1:3] == ('/tables/ta_prod', 'app_prod')
+    assert update[3]['schema']['sleep_deepSleepSeconds'] == {'type': 'number', 'name': 'sleep_deepSleepSeconds'}
+    assert not any(call[1] == '/tables/search' for call in calls)
+
+
+def test_import_rows_adds_only_missing_fields_and_posts_new_days(monkeypatch):
+    calls = []
+    targets = []
+    existing = {
+        'daily:2026-11-10': {
+            '_id': 'ro_1',
+            'importKey': 'daily:2026-11-10',
+            'calendarDate': '2026-11-10',
+            'steps': 100,
+            'sleep_remSleepSeconds': None,
+        }
+    }
+
+    def fake_ensure_table(table_name, rows, app_id=None, table_id=None):
+        targets.append(('ensure', app_id, table_id))
+        return table_id
+
+    def fake_existing_import_rows(table_id, app_id=None):
+        targets.append(('existing', app_id, table_id))
+        return existing
+
+    def fake_api(method, path, json_body=None, app_id=None):
+        calls.append((method, path, app_id, json_body))
+        return {'data': {}}
+
+    monkeypatch.setattr(budibase_import, 'ensure_table', fake_ensure_table)
+    monkeypatch.setattr(budibase_import, 'existing_import_rows', fake_existing_import_rows)
+    monkeypatch.setattr(budibase_import, 'api', fake_api)
+    monkeypatch.setattr(budibase_import, 'DRY_RUN', False)
+    rows = [
+        {
+            'importKey': 'daily:2026-11-10',
+            'calendarDate': '2026-11-10',
+            'steps': 200,
+            'sleep_deepSleepSeconds': 3600,
+            'sleep_remSleepSeconds': 5400,
+        },
+        {'importKey': 'daily:2026-11-11', 'calendarDate': '2026-11-11', 'steps': 300},
+    ]
+
+    budibase_import.import_rows('Health Daily', rows, app_id='app_prod', table_id='ta_1')
+
+    assert targets == [('ensure', 'app_prod', 'ta_1'), ('existing', 'app_prod', 'ta_1')]
+    assert calls == [
+        ('POST', '/tables/ta_1/rows', 'app_prod', rows[1]),
+        (
+            'PUT',
+            '/tables/ta_1/rows/ro_1',
+            'app_prod',
+            {'sleep_deepSleepSeconds': 3600, 'sleep_remSleepSeconds': 5400},
+        ),
+    ]
