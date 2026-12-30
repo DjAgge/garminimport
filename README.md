@@ -29,13 +29,11 @@ and a Docker stack for scheduled runs:
   built-in daily scheduler for NAS/Portainer operation
 - **Budibase import** (`tools/budibase_import.py`): pushes the exported health data into the internal
   database of a self-hosted [Budibase](https://budibase.com) instance — one combined row per day
-- **API monitoring** (`tools/api_monitor.py`): probes the Garmin endpoints used by the export and
-  checks the response structure against the samples in `json/`; it also watches Garmin's developer
-  documentation/news pages (developer.garmin.com, incl. the Connect Developer Program and the Personal
-  API Swagger docs) against the baseline in `tools/docs_baseline.json`, so announced API changes are
-  noticed in advance; on a detected change it notifies via
-  a deduplicated GitHub issue or a webhook (see
-  [Monitoring Garmin API changes](#monitoring-garmin-api-changes))
+- **API monitoring on Mistral Studio** (`studio/`): a daily scheduled agent runs
+  `tools/api_monitor.py --probe-set public,docs`, reviews changes to public Garmin endpoints and
+  developer documentation/news pages, and opens a baseline PR or issue (see
+  [Monitoring Garmin API changes](#monitoring-garmin-api-changes)); the former NAS and GitHub Actions
+  schedules are disabled
 - Error messages now include Garmin's response body (status code and text) for much easier diagnosis
 
 See [CHANGELOG.md](./CHANGELOG.md) for the detailed list of changes.
@@ -339,31 +337,26 @@ an error instead of finishing silently without a table.
 
 ### Monitoring Garmin API changes
 
-`tools/api_monitor.py` watches the Garmin Connect API for changes, so the next API change is noticed
-early instead of only surfacing as a failing export run. It probes the endpoints the export depends on
-and checks the JSON response structure against the sample responses in `json/`:
-
-- **daily on the NAS**: `tools/run_daily.sh` runs the monitor with the cached `--tokenfile` tokens
-  before every export (all connectapi endpoints: profile, activity/event type property files,
-  activity list, userstats, daily summaries, sleep, body battery, HRV, weight)
-- **weekly in CI**: `.github/workflows/api-monitor.yml` probes the public endpoints (SSO sign-in
-  page, unauthenticated connectapi behaviour) and the
-  documentation/news pages (`--probe-set public,docs`)
-- **documentation/news monitoring** (`--probe-set docs`): the Garmin developer portal and the
-  Garmin Connect Developer Program pages (overview, Activity API, Health API, Personal API incl.
-  Swagger/OpenAPI docs, Health SDKs) are hashed and compared against `tools/docs_baseline.json`;
-  after reviewing a reported change, record the new state with
-  `python3 tools/api_monitor.py --probe-set docs --update-docs-baseline` and commit the updated
-  baseline
-
-A non-JSON (e.g. HTML) answer, a wrong status code, a failed login or missing response keys count as
-a change: the monitor exits with code 1 and notifies via a deduplicated GitHub issue (set
-`GITHUB_TOKEN` — a fine-grained PAT with `issues:write` — and optionally `GITHUB_REPOSITORY` in the
-stack's environment variables in Portainer; in GitHub Actions the automatic `GITHUB_TOKEN` is used)
-and/or a webhook (`MONITOR_WEBHOOK_URL` receives the JSON report). Run it manually with:
+The scheduled monitor runs on Mistral Studio (`studio/`). Once a day at 06:00 UTC, the workflow
+`garmin-monitor-daily` starts an agent that runs:
 
 ```bash
-python3 tools/api_monitor.py --tokenfile ~/.gcexport_tokens.json --dry-run
+python3 tools/api_monitor.py --probe-set public,docs --report /tmp/monitor-report.json
+```
+
+The `public` probes check the SSO sign-in page and unauthenticated connectapi behaviour. The `docs`
+probes hash the Garmin developer portal and Connect Developer Program pages (overview, Activity API,
+Health API, Personal API incl. Swagger/OpenAPI docs, Health SDKs) and compare them against
+`tools/docs_baseline.json`. The agent reviews detected changes and opens a baseline PR or an issue.
+
+The former daily NAS invocation and weekly GitHub Actions workflow are disabled to avoid duplicate
+reports. In particular, the NAS run no longer flags the activity/event `.properties` URLs, which can
+return sign-in HTML without a full web session. The Studio schedule covers only `public,docs`; the
+authenticated `auth` probes are not scheduled. They remain available for a manual check with the
+cached tokens:
+
+```bash
+python3 tools/api_monitor.py --probe-set auth --tokenfile ~/.gcexport_tokens.json --dry-run
 ```
 
 ### Notes on the Usage
@@ -420,9 +413,9 @@ This script is for personal use only. It simulates a standard user session (i.e.
 the login goes through Garmin's SSO (with browser TLS imitation), the API requests carry an OAuth2
 bearer token obtained via Garmin's OAuth endpoints. This makes the script pretty brittle — when
 Garmin changes its login or endpoints, the script needs to be adapted (the
-[API monitor](#monitoring-garmin-api-changes) is there to tell you when that happens). If you're looking for a more
-reliable option, particularly if you wish to use this for some production service, Garmin does offer
-a paid API service.
+[API monitor](#monitoring-garmin-api-changes) reports public API and documentation changes). If you're
+looking for a more reliable option, particularly if you wish to use this for some production service,
+Garmin does offer a paid API service.
 
 More information about the API endpoints used in the script is available in [CONTRIBUTING.md](CONTRIBUTING.md)
 

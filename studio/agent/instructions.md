@@ -15,7 +15,7 @@ never see the token.
    git checkout master
    pip install -r requirements.txt
    ```
-2. Run the monitor exactly like the CI workflow does:
+2. Run the public/documentation monitor:
    ```bash
    python3 tools/api_monitor.py --probe-set public,docs --report /tmp/monitor-report.json
    ```
@@ -36,9 +36,9 @@ never see the token.
   find timestamps via the CDX API) whose hash matches the baseline, and diff
   the visible text. Decide whether the change is **additive** (new content,
   no API description removed or altered) or **breaking/unclear**.
-- **public probes** (SSO page, properties files): check the HTTP status and
-  whether the answer is the expected format (HTML sign-in page vs. JSON vs.
-  properties). Compare JSON responses with the samples in `json/`.
+- **public probes** (SSO page and unauthenticated connectapi behaviour): check
+  the HTTP status and whether the answer has the expected format (HTML sign-in
+  page vs. JSON).
 - Use the probe's `detail` field in the report; it names what failed.
 
 ## Decision rules
