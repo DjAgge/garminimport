@@ -302,11 +302,26 @@ Configuration is done via environment variables (`BUDIBASE_URL`,
 import runs automatically after the export; leave `BUDIBASE_API_KEY` empty to
 disable it.
 
-`BUDIBASE_APP_ID` is the app ID from the builder URL (`/builder/workspace/<id>/`): use the
-**development ID** (`app_dev_...`) so the created table shows up in the builder's Data
-section — a published ID (`app_...`) writes to the published app only, where the builder
-does not show the table (and a re-publish overwrites it). If the export produced no health
-rows, the import exits with an error instead of finishing silently without a table.
+`BUDIBASE_APP_ID` is the primary app ID from the builder URL (`/builder/workspace/<id>/`).
+`BUDIBASE_TABLE_ID` can pin the import to an exact table instead of looking it up by name;
+this is recommended whenever duplicate table names can exist. Table IDs are visible in the
+builder URL under `/data/table/<table-id>` and must be verified separately for each app.
+
+For an automatic direct import into both development and production, configure all four
+values:
+
+```sh
+BUDIBASE_APP_ID=app_dev_...
+BUDIBASE_TABLE_ID=ta_...
+BUDIBASE_PROD_APP_ID=app_...
+BUDIBASE_PROD_TABLE_ID=ta_...
+```
+
+Dual-write requires both exact table IDs and performs **no app publish**. It writes to the
+primary app first and then directly to the published app. Each target independently skips
+rows whose `importKey` already exists, so a rerun after a partial failure is safe. Without
+`BUDIBASE_PROD_APP_ID`, only the primary target is imported. If the export produced no
+health rows, the import exits with an error instead of finishing silently without a table.
 
 ### Monitoring Garmin API changes
 

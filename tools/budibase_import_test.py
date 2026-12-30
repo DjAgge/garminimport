@@ -124,7 +124,7 @@ def test_import_rows_creates_table_and_posts_rows(export_dir, monkeypatch):
     calls = []
     tables = {}
 
-    def fake_api(method, path, json_body=None):
+    def fake_api(method, path, json_body=None, app_id=None):
         calls.append((method, path))
         if path == '/tables/search':
             return {'data': [t for t in tables.values() if t['name'] == json_body['name']]}
@@ -145,6 +145,66 @@ def test_import_rows_creates_table_and_posts_rows(export_dir, monkeypatch):
     assert ('POST', '/tables') in calls
     assert ('POST', '/tables/ta_1/rows/search') in calls
     assert ('POST', '/tables/ta_1/rows') in calls
+
+
+def test_import_rows_uses_explicit_app_and_table_id(export_dir, monkeypatch):
+    calls = []
+
+    def fake_api(method, path, json_body=None, app_id=None):
+        calls.append((method, path, app_id))
+        if path == '/tables/ta_explicit/rows/search':
+            return {'data': [], 'hasNextPage': False}
+        if method == 'POST' and path == '/tables/ta_explicit/rows':
+            return {'data': {'_id': 'ro_1', **json_body}}
+        raise AssertionError(f'unexpected API call: {method} {path}')
+
+    monkeypatch.setattr(budibase_import, 'api', fake_api)
+    monkeypatch.setattr(budibase_import, 'DRY_RUN', False)
+    monkeypatch.setattr(budibase_import, 'EXPORT_DIR', str(export_dir))
+    rows = budibase_import.load_daily_rows()
+    budibase_import.import_rows('Health Daily', rows, app_id='app_prod', table_id='ta_explicit')
+    assert calls == [
+        ('POST', '/tables/ta_explicit/rows/search', 'app_prod'),
+        ('POST', '/tables/ta_explicit/rows', 'app_prod'),
+    ]
+
+
+@pytest.mark.parametrize(
+    'table_id,prod_app_id,prod_table_id',
+    [
+        ('', 'app_prod', 'ta_prod'),
+        ('ta_dev', 'app_prod', ''),
+        ('ta_dev', '', 'ta_prod'),
+    ],
+)
+def test_dual_write_requires_explicit_targets(monkeypatch, table_id, prod_app_id, prod_table_id):
+    monkeypatch.setattr(budibase_import, 'APP_ID', 'app_dev_xyz')
+    monkeypatch.setattr(budibase_import, 'TABLE_ID', table_id)
+    monkeypatch.setattr(budibase_import, 'PROD_APP_ID', prod_app_id)
+    monkeypatch.setattr(budibase_import, 'PROD_TABLE_ID', prod_table_id)
+    with pytest.raises(SystemExit, match='Dual-write requires'):
+        budibase_import.get_import_targets()
+
+
+def test_main_imports_to_dev_and_prod(export_dir, monkeypatch):
+    calls = []
+
+    def fake_import(table_name, rows, app_id=None, table_id=None):
+        calls.append((table_name, app_id, table_id))
+
+    monkeypatch.setattr(budibase_import, 'BUDIBASE_URL', 'http://budibase:10000')
+    monkeypatch.setattr(budibase_import, 'BUDIBASE_API_KEY', 'key')
+    monkeypatch.setattr(budibase_import, 'APP_ID', 'app_dev_xyz')
+    monkeypatch.setattr(budibase_import, 'TABLE_ID', 'ta_dev')
+    monkeypatch.setattr(budibase_import, 'PROD_APP_ID', 'app_xyz')
+    monkeypatch.setattr(budibase_import, 'PROD_TABLE_ID', 'ta_prod')
+    monkeypatch.setattr(budibase_import, 'EXPORT_DIR', str(export_dir))
+    monkeypatch.setattr(budibase_import, 'import_rows', fake_import)
+    budibase_import.main()
+    assert calls == [
+        ('Health Daily', 'app_dev_xyz', 'ta_dev'),
+        ('Health Daily', 'app_xyz', 'ta_prod'),
+    ]
 
 
 def test_main_exits_loudly_when_no_health_rows(tmp_path, monkeypatch):

@@ -26,18 +26,22 @@ Configuration via environment variables:
     BUDIBASE_URL          base URL of the Budibase instance, e.g.
                           http://budibase:8080 or https://bb.example.com
     BUDIBASE_API_KEY      API key of the Budibase user (user menu → API key)
-    BUDIBASE_APP_ID       ID of the Budibase app the table lives in, from the
-                          builder URL /builder/workspace/<id>/ — use the
-                          DEVELOPMENT ID (app_dev_..., e.g.
-                          app_dev_641843cd1c254cf096fb059a68f32405) so the
-                          table shows up in the builder's Data section. A
-                          published ID (app_..., without "_dev_") writes to
-                          the published app only: the table is then NOT visible
-                          in the builder (which shows the development app) and
-                          is overwritten the next time the app is published
-    BUDIBASE_TABLE        table for the daily rows (default "Health Daily")
+    BUDIBASE_APP_ID       ID of the primary Budibase app, usually the
+                          development app (app_dev_...) from the builder URL
+    BUDIBASE_TABLE        table name for the daily rows (default "Health Daily")
+    BUDIBASE_TABLE_ID     optional exact table ID in the primary app; recommended
+                          when duplicate table names can exist
+    BUDIBASE_PROD_APP_ID  optional published app ID (app_...) for a second,
+                          direct import into production
+    BUDIBASE_PROD_TABLE_ID
+                          exact table ID in the production app; required together
+                          with BUDIBASE_PROD_APP_ID and BUDIBASE_TABLE_ID for
+                          dual-write imports
     EXPORT_DIR            gcexport output directory containing health/
     DRY_RUN               set to 1 to only print what would be imported
+
+For dual-write, both table IDs are mandatory so rows cannot accidentally be
+imported into a same-named duplicate table. No app publish is performed.
 
 The table is created automatically if it does not exist yet (columns are
 inferred from the JSON data). Rows are identified by an 'importKey' column so
@@ -59,6 +63,9 @@ BUDIBASE_URL = os.environ.get('BUDIBASE_URL', '').rstrip('/')
 BUDIBASE_API_KEY = os.environ.get('BUDIBASE_API_KEY', '')
 APP_ID = os.environ.get('BUDIBASE_APP_ID', '')
 TABLE = os.environ.get('BUDIBASE_TABLE', 'Health Daily')
+TABLE_ID = os.environ.get('BUDIBASE_TABLE_ID', '')
+PROD_APP_ID = os.environ.get('BUDIBASE_PROD_APP_ID', '')
+PROD_TABLE_ID = os.environ.get('BUDIBASE_PROD_TABLE_ID', '')
 EXPORT_DIR = os.environ.get('EXPORT_DIR', '.')
 DRY_RUN = os.environ.get('DRY_RUN', '') == '1'
 
@@ -78,12 +85,13 @@ class BudibaseException(Exception):
     pass
 
 
-def api(method, path, json_body=None):
+def api(method, path, json_body=None, app_id=None):
     """Call the Budibase v1 REST API and return the parsed JSON response."""
+    target_app_id = app_id or APP_ID
     resp = http.request(
         method,
         f'{BUDIBASE_URL}/api/public/v1{path}',
-        headers={'x-budibase-api-key': BUDIBASE_API_KEY, 'x-budibase-app-id': APP_ID},
+        headers={'x-budibase-api-key': BUDIBASE_API_KEY, 'x-budibase-app-id': target_app_id},
         json=json_body,
     )
     if resp.status_code not in (200, 201):
@@ -91,14 +99,17 @@ def api(method, path, json_body=None):
     return resp.json() if resp.text else {}
 
 
-def ensure_table(table_name, rows):
+def ensure_table(table_name, rows, app_id=None, table_id=None):
     """
-    Return the id of *table_name*, creating the table with a schema inferred
-    from *rows* if it does not exist yet.
+    Return the configured or matching table ID, creating the table with a
+    schema inferred from *rows* if it does not exist yet.
     """
+    if table_id:
+        return table_id
     if DRY_RUN:
         return f'dry-run-{table_name}'
-    result = api('POST', '/tables/search', {'name': table_name})
+    target_app_id = app_id or APP_ID
+    result = api('POST', '/tables/search', {'name': table_name}, app_id=target_app_id)
     for table in result.get('data', []):
         if table['name'] == table_name:
             return table['_id']
@@ -113,11 +124,11 @@ def ensure_table(table_name, rows):
                     schema[key] = {'type': 'number', 'name': key}
                 else:
                     schema[key] = {'type': 'string', 'name': key}
-    logging.info('Creating Budibase table %s with %d columns in app %s', table_name, len(schema), APP_ID)
-    return api('POST', '/tables', {'name': table_name, 'schema': schema})['data']['_id']
+    logging.info('Creating Budibase table %s with %d columns in app %s', table_name, len(schema), target_app_id)
+    return api('POST', '/tables', {'name': table_name, 'schema': schema}, app_id=target_app_id)['data']['_id']
 
 
-def existing_import_keys(table_id):
+def existing_import_keys(table_id, app_id=None):
     """Return the set of 'importKey' values already present in the table."""
     keys = set()
     search_after = None
@@ -125,7 +136,7 @@ def existing_import_keys(table_id):
         body = {'query': {}, 'limit': 1000}
         if search_after:
             body['bookmark'] = search_after
-        result = api('POST', f'/tables/{table_id}/rows/search', body)
+        result = api('POST', f'/tables/{table_id}/rows/search', body, app_id=app_id)
         for row in result.get('data', []):
             if 'importKey' in row:
                 keys.add(row['importKey'])
@@ -134,20 +145,28 @@ def existing_import_keys(table_id):
         search_after = result.get('bookmark')
 
 
-def import_rows(table_name, rows):
-    """Import *rows* into *table_name*, skipping rows whose importKey exists."""
+def import_rows(table_name, rows, app_id=None, table_id=None):
+    """Import *rows* into one app/table, skipping rows whose importKey exists."""
     if not rows:
         logging.info('No rows to import into %s', table_name)
         return
-    table_id = ensure_table(table_name, rows)
-    existing = existing_import_keys(table_id) if not DRY_RUN else set()
+    target_app_id = app_id or APP_ID
+    target_table_id = ensure_table(table_name, rows, target_app_id, table_id)
+    existing = existing_import_keys(target_table_id, target_app_id) if not DRY_RUN else set()
     new_rows = [row for row in rows if row['importKey'] not in existing]
-    logging.info('Importing %d of %d rows into table %s (id %s, app %s)', len(new_rows), len(rows), table_name, table_id, APP_ID)
+    logging.info(
+        'Importing %d of %d rows into table %s (id %s, app %s)',
+        len(new_rows),
+        len(rows),
+        table_name,
+        target_table_id,
+        target_app_id,
+    )
     for row in new_rows:
         if DRY_RUN:
             logging.info('Dry run, would import: %s', row['importKey'])
         else:
-            api('POST', f'/tables/{table_id}/rows', row)
+            api('POST', f'/tables/{target_table_id}/rows', row, app_id=target_app_id)
 
 
 def add_prefixed_scalars(target, prefix, data):
@@ -325,12 +344,24 @@ def app_kind(app_id):
     return 'development' if app_id.startswith('app_dev_') else 'published'
 
 
+def get_import_targets():
+    """Return the configured (app ID, table ID) import targets."""
+    if not PROD_APP_ID and not PROD_TABLE_ID:
+        return [(APP_ID, TABLE_ID)]
+    if not TABLE_ID or not PROD_APP_ID or not PROD_TABLE_ID:
+        sys.exit('Dual-write requires BUDIBASE_TABLE_ID, BUDIBASE_PROD_APP_ID and BUDIBASE_PROD_TABLE_ID')
+    if PROD_APP_ID == APP_ID:
+        sys.exit('BUDIBASE_PROD_APP_ID must differ from BUDIBASE_APP_ID')
+    return [(APP_ID, TABLE_ID), (PROD_APP_ID, PROD_TABLE_ID)]
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
     if not BUDIBASE_URL or not BUDIBASE_API_KEY:
         sys.exit('BUDIBASE_URL and BUDIBASE_API_KEY must be set')
     if not APP_ID:
         sys.exit('BUDIBASE_APP_ID must be set (from the builder URL, /builder/workspace/<id>/)')
+    targets = get_import_targets()
     if not os.path.isdir(os.path.join(EXPORT_DIR, 'health')):
         sys.exit(f'No health data found in {EXPORT_DIR!r} (run gcexport.py --health first)')
 
@@ -340,15 +371,15 @@ def main():
             f'No health rows with a calendarDate found under {os.path.join(EXPORT_DIR, "health")!r} '
             '(looked for daily/*_daily_summary.json and the range JSONs); no table was created in Budibase'
         )
-    logging.info('Found %d day(s) of health data; importing into Budibase app %s (%s app)', len(rows), APP_ID, app_kind(APP_ID))
-    if app_kind(APP_ID) != 'development':
-        logging.warning(
-            'BUDIBASE_APP_ID %s is a published app ID: the table is created in the published app only — '
-            'it is NOT visible in the builder (which shows the development app) and is overwritten on the '
-            'next publish; use the app_dev_... ID from the builder URL to see the table in the builder',
-            APP_ID,
-        )
-    import_rows(TABLE, rows)
+    logging.info('Found %d day(s) of health data', len(rows))
+    for app_id, table_id in targets:
+        logging.info('Importing into Budibase app %s (%s app)', app_id, app_kind(app_id))
+        if not table_id:
+            logging.warning(
+                'No explicit table ID configured for app %s; name lookup is ambiguous when duplicate table names exist',
+                app_id,
+            )
+        import_rows(TABLE, rows, app_id=app_id, table_id=table_id)
     logging.info('Budibase import finished')
 
 
