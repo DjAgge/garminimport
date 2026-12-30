@@ -221,12 +221,17 @@ def test_main_exits_loudly_when_no_health_rows(tmp_path, monkeypatch):
         budibase_import.main()
 
 
-def test_flatten_sleep_data_keeps_summary_and_time_series():
+def test_flatten_sleep_data_converts_durations_and_keeps_time_series():
     data = {
         'dailySleepDTO': {
             'calendarDate': '2026-11-10',
             'sleepTimeSeconds': 25200,
+            'napTimeSeconds': 1800,
             'deepSleepSeconds': 3600,
+            'lightSleepSeconds': 18000,
+            'remSleepSeconds': 5400,
+            'awakeSleepSeconds': 1800,
+            'unmeasurableSleepSeconds': 0,
             'sleepNeed': {'rem': 5400},
         },
         'remSleepData': True,
@@ -237,14 +242,27 @@ def test_flatten_sleep_data_keeps_summary_and_time_series():
 
     flat = budibase_import.flatten_sleep_data(data)
 
-    assert flat['sleep_sleepTimeSeconds'] == 25200
-    assert flat['sleep_deepSleepSeconds'] == 3600
+    assert flat['sleep_sleepTimeHours'] == 7.0
+    assert flat['sleep_napTimeHours'] == 0.5
+    assert flat['sleep_deepSleepHours'] == 1.0
+    assert flat['sleep_lightSleepHours'] == 5.0
+    assert flat['sleep_remSleepHours'] == 1.5
+    assert flat['sleep_awakeSleepHours'] == 0.5
+    assert flat['sleep_unmeasurableSleepHours'] == 0.0
     assert flat['sleep_sleepNeed_rem'] == 5400
     assert flat['sleep_remSleepData'] is True
     assert json.loads(flat['sleep_sleepLevels']) == data['sleepLevels']
     assert flat['sleep_wellnessSpO2SleepSummaryDTO_averageSpO2'] == 96
+    assert 'sleep_sleepTimeSeconds' not in flat
+    assert 'sleep_deepSleepSeconds' not in flat
     assert 'sleep_calendarDate' not in flat
     assert 'sleep_unavailable' not in flat
+
+
+def test_flatten_sleep_data_supports_unmeasurable_seconds_alias():
+    flat = budibase_import.flatten_sleep_data({'unmeasurableSeconds': 3600})
+
+    assert flat == {'sleep_unmeasurableSleepHours': 1.0}
 
 
 def test_load_sleep_entries_uses_dto_date_and_filename_fallback(tmp_path, monkeypatch):
@@ -263,7 +281,7 @@ def test_load_sleep_entries_uses_dto_date_and_filename_fallback(tmp_path, monkey
 
     entries = budibase_import.load_sleep_entries()
 
-    assert entries['2026-11-10']['sleep_sleepTimeSeconds'] == 25200
+    assert entries['2026-11-10']['sleep_sleepTimeHours'] == 7.0
     assert entries['2026-11-09']['sleep_remSleepData'] is False
     assert entries['2026-11-09']['sleep_sleepMovement'] == '[]'
     assert '2026-11-08' not in entries
@@ -292,7 +310,7 @@ def test_load_daily_rows_combines_detailed_sleep(tmp_path, monkeypatch):
     assert len(rows) == 1
     assert rows[0]['calendarDate'] == '2026-11-10'
     assert rows[0]['steps'] == 17556
-    assert rows[0]['sleep_remSleepSeconds'] == 5400
+    assert rows[0]['sleep_remSleepHours'] == 1.5
     assert json.loads(rows[0]['sleep_sleepLevels']) == [{'activityLevel': 3}]
     assert rows[0]['importKey'] == 'daily:2026-11-10'
 
@@ -314,7 +332,7 @@ def test_ensure_table_adds_missing_columns_without_replacing_schema(monkeypatch)
 
     table_id = budibase_import.ensure_table(
         'Health Daily',
-        [{'steps': 100, 'sleep_deepSleepSeconds': 3600, 'sleep_sleepLevels': '[]'}],
+        [{'steps': 100, 'sleep_deepSleepHours': 1.0, 'sleep_sleepLevels': '[]'}],
         app_id='app_dev',
     )
 
@@ -322,7 +340,7 @@ def test_ensure_table_adds_missing_columns_without_replacing_schema(monkeypatch)
     update = next(call for call in calls if call[0] == 'PUT')
     assert update[2]['name'] == 'Health Daily'
     assert update[2]['schema']['steps'] == existing_schema['steps']
-    assert update[2]['schema']['sleep_deepSleepSeconds'] == {'type': 'number', 'name': 'sleep_deepSleepSeconds'}
+    assert update[2]['schema']['sleep_deepSleepHours'] == {'type': 'number', 'name': 'sleep_deepSleepHours'}
     assert update[2]['schema']['sleep_sleepLevels'] == {'type': 'string', 'name': 'sleep_sleepLevels'}
     assert update[3] == 'app_dev'
 
@@ -349,7 +367,7 @@ def test_ensure_table_uses_explicit_id_and_app_for_schema_update(monkeypatch):
 
     table_id = budibase_import.ensure_table(
         'Health Daily',
-        [{'steps': 100, 'sleep_deepSleepSeconds': 3600}],
+        [{'steps': 100, 'sleep_deepSleepHours': 1.0}],
         app_id='app_prod',
         table_id='ta_prod',
     )
@@ -358,7 +376,7 @@ def test_ensure_table_uses_explicit_id_and_app_for_schema_update(monkeypatch):
     assert calls[0][:3] == ('GET', '/tables/ta_prod', 'app_prod')
     update = next(call for call in calls if call[0] == 'PUT')
     assert update[1:3] == ('/tables/ta_prod', 'app_prod')
-    assert update[3]['schema']['sleep_deepSleepSeconds'] == {'type': 'number', 'name': 'sleep_deepSleepSeconds'}
+    assert update[3]['schema']['sleep_deepSleepHours'] == {'type': 'number', 'name': 'sleep_deepSleepHours'}
     assert not any(call[1] == '/tables/search' for call in calls)
 
 
@@ -371,7 +389,7 @@ def test_import_rows_adds_only_missing_fields_and_posts_new_days(monkeypatch):
             'importKey': 'daily:2026-11-10',
             'calendarDate': '2026-11-10',
             'steps': 100,
-            'sleep_remSleepSeconds': None,
+            'sleep_remSleepHours': None,
         }
     }
 
@@ -396,8 +414,8 @@ def test_import_rows_adds_only_missing_fields_and_posts_new_days(monkeypatch):
             'importKey': 'daily:2026-11-10',
             'calendarDate': '2026-11-10',
             'steps': 200,
-            'sleep_deepSleepSeconds': 3600,
-            'sleep_remSleepSeconds': 5400,
+            'sleep_deepSleepHours': 1.0,
+            'sleep_remSleepHours': 1.5,
         },
         {'importKey': 'daily:2026-11-11', 'calendarDate': '2026-11-11', 'steps': 300},
     ]
@@ -411,6 +429,6 @@ def test_import_rows_adds_only_missing_fields_and_posts_new_days(monkeypatch):
             'PUT',
             '/tables/ta_1/rows/ro_1',
             'app_prod',
-            {'sleep_deepSleepSeconds': 3600, 'sleep_remSleepSeconds': 5400},
+            {'sleep_deepSleepHours': 1.0, 'sleep_remSleepHours': 1.5},
         ),
     ]
