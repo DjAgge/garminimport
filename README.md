@@ -28,18 +28,20 @@ and a Docker stack for scheduled runs:
 - **Docker stack** (`Dockerfile`, `docker-compose.yml`, `tools/`): self-contained container with a
   built-in daily scheduler for NAS/Portainer operation
 - **Budibase import** (`tools/budibase_import.py`): pushes the exported health data into the internal
-  database of a self-hosted [Budibase](https://budibase.com) instance — one combined row per day
+  database of a self-hosted [Budibase](https://budibase.com) instance — one combined row per day, with
+  detailed sleep durations as decimal hours, body mass values in kilograms, idempotent updates and
+  optional direct dual-write to development and production apps
 - **API monitoring on Mistral Studio** (`studio/`): a daily scheduled agent runs
   `tools/api_monitor.py --probe-set public,docs`, reviews changes to public Garmin endpoints and
   developer documentation/news pages, and opens a baseline PR or issue (see
-  [Monitoring Garmin API changes](#monitoring-garmin-api-changes)); the former NAS and GitHub Actions
-  schedules are disabled
+  [Monitoring Garmin API changes](#monitoring-garmin-api-changes)); the legacy NAS and GitHub Actions
+  schedules have been removed
 - Error messages now include Garmin's response body (status code and text) for much easier diagnosis
 
 See [CHANGELOG.md](./CHANGELOG.md) for the detailed list of changes.
 
 
-:exclamation: | This script [requires Python 3.8 or newer](https://github.com/pe-st/garmin-connect-export/issues/64)
+:exclamation: | This script requires **Python 3.10 or newer** (see [Python 3.x Versions](./CONTRIBUTING.md#python-3x-versions)).
 ---|---
 
 :exclamation: | There is a [report of a deactivated user account that might by caused by using this script](https://github.com/pe-st/garmin-connect-export/issues/60). The exact reasons are not known, and the upstream author's account has never been deactivated. But be aware that no guarantee can be given that Garmin tolerates requests made from this script. The script is believed to be fair use (it doesn't do anything other than automating stuff that you do in the browser). But be careful if you plan to run the script as periodical task (with `cron` etc)
@@ -118,11 +120,12 @@ You will need a little experience running things from the command line to use th
 
 ```
 usage: gcexport.py [-h] [--version] [-v] [--username USERNAME]
-                   [--password PASSWORD] [-c COUNT] [-e EXTERNAL] [-a ARGS]
+                   [--password PASSWORD] [-c COUNT] [-sd START_DATE]
+                   [-ed END_DATE] [-e EXTERNAL] [-a ARGS]
                    [-f {gpx,tcx,original,json}] [-d DIRECTORY] [-s SUBDIR]
                    [-lp LOGPATH] [-u] [-ot] [--desc [DESC]] [-t TEMPLATE]
                    [-fp] [--tokenfile TOKENFILE] [--health HEALTH]
-                   [-sa START_ACTIVITY_NO] [-ex FILE]
+                   [-sa START_ACTIVITY_NO] [-ex FILE] [-tf TYPE_FILTER]
 
 Garmin Connect Exporter
 
@@ -138,6 +141,12 @@ options:
   -c COUNT, --count COUNT
                         number of recent activities to download, or 'all'
                         (default: 1)
+  -sd START_DATE, --start_date START_DATE
+                        the start date to get activities from (inclusive).
+                        Format example: 2023-07-31
+  -ed END_DATE, --end_date END_DATE
+                        the end date to get activities to (inclusive). Format
+                        example: 2023-07-31
   -e EXTERNAL, --external EXTERNAL
                         path to external program to pass CSV file too
   -a ARGS, --args ARGS  additional arguments to pass to external program
@@ -175,8 +184,11 @@ options:
                         give index for first activity to import, i.e. skipping
                         the newest activities
   -ex FILE, --exclude FILE
-                        JSON file with Array of activity IDs to exclude from
+                        JSON file with array of activity IDs to exclude from
                         download. Format example: {"ids": ["6176888711"]}
+  -tf TYPE_FILTER, --type_filter TYPE_FILTER
+                        comma-separated list of activity type IDs to allow.
+                        Format example: 3,9
 ```
 
 ### Examples
@@ -246,20 +258,24 @@ import. The OAuth tokens and the exports live on the named volume
 `garmin-data`, so later runs need no login and no MFA code.
 
 **Deploy with Portainer:** Stacks → Add stack → Repository, use this repository
-with the compose path `docker-compose.yml`, and set the environment variables
-(`BUDIBASE_URL`, `BUDIBASE_API_KEY`, optionally `RUN_TIME`, `TZ`, `HEALTH_DAYS`)
-in the stack's "Environment variables" section. Deploy the stack.
+with the compose path `docker-compose.yml`, and set the environment variables in
+the stack's "Environment variables" section. `BUDIBASE_URL`, `BUDIBASE_API_KEY`
+and `BUDIBASE_APP_ID` are required for the daily import. Optional settings are
+`BUDIBASE_TABLE`, `BUDIBASE_TABLE_ID`, `BUDIBASE_PROD_APP_ID`,
+`BUDIBASE_PROD_TABLE_ID`, `RUN_TIME`, `TZ` and `HEALTH_DAYS` (see
+[Budibase Import](#budibase-import-health-data)). Deploy the stack.
 
 **First login (once, interactive password + MFA):** open the console of the
 `garmin-scheduler` container in Portainer (or `docker exec -it <container> sh`)
 and run:
 
 ```sh
-python3 gcexport.py --username <email> --tokenfile /data/tokens.json -d /data/export --health 60
+HEALTH_DAYS=60 sh tools/run_daily.sh --username <email>
 ```
 
-This also fetches the last 60 days of health data as the initial history
-(the 60 days then end up in Budibase as history). Alternatively you can copy an
+This prompts for the password and MFA code, stores the tokens in
+`/data/tokens.json`, fetches the last 60 days of health data as the initial
+history and then runs the Budibase import. Alternatively you can copy an
 existing token file from another machine into the volume.
 
 **Manual runs** (also from the container console):
@@ -271,8 +287,9 @@ sh tools/run_daily.sh                  # normal run like the daily schedule
 
 The daily schedule runs `tools/run_daily.sh` via `tools/run_loop.sh`: it
 exports the activities and the last `HEALTH_DAYS` days (default 2) of health
-data and then runs the Budibase import (see below) if `BUDIBASE_API_KEY` is
-configured. A failed run is logged and retried the next day.
+data and then always runs the Budibase import (see below). The required
+Budibase settings must therefore be configured for scheduled runs. A failed
+run is logged and retried the next day.
 
 ### Budibase Import (health data)
 
@@ -291,9 +308,13 @@ REST API:
   `weight_` (e.g. `weight_weight`, `weight_bmi`); the body mass fields
   (`weight_weight`, `weight_weightDelta`, `weight_boneMass`,
   `weight_muscleMass`) are converted from grams to **kilograms**
-- detailed sleep fields use the `sleep_` prefix; known durations are converted
-  from seconds to **decimal hours** and renamed from `...Seconds` to `...Hours`
-  (e.g. `sleep_sleepTimeHours`, `sleep_deepSleepHours`, `sleep_remSleepHours`)
+- detailed sleep fields use the `sleep_` prefix; total sleep, naps, deep, light,
+  REM, awake and unmeasurable durations are converted from seconds to **decimal
+  hours** and renamed from `...Seconds` to `...Hours` (for example
+  `sleep_sleepTimeHours`, `sleep_napTimeHours`, `sleep_deepSleepHours`,
+  `sleep_lightSleepHours`, `sleep_remSleepHours`, `sleep_awakeSleepHours` and
+  `sleep_unmeasurableSleepHours`; Garmin's alternate `unmeasurableSeconds` field
+  is mapped to the same hours column)
 - the raw JSON export remains unchanged in seconds; existing `...Seconds`
   columns in Budibase are retained, while new imports populate the `...Hours`
   columns
@@ -303,23 +324,36 @@ REST API:
   in columns like `sleep_sleepLevels` because each day has only one row
 - the table and its columns are created automatically if they do not exist;
   missing columns are also added to an existing table
+- before each export via `tools/run_daily.sh`, the script archives the range
+  JSONs under `health/archive/`; the importer merges these archives with the current
+  files so history outside the current `HEALTH_DAYS` window is retained
 - rows carry an `importKey` (`daily:<date>`); repeated runs never import
   duplicates, and only fields missing or null in an existing row are added
   without overwriting its current values
 
-Configuration is done via environment variables (`BUDIBASE_URL`,
-`BUDIBASE_API_KEY`, `EXPORT_DIR`, see the script header for all options); set
-`DRY_RUN=1` to preview what would be imported. In `docker-compose.yml` the
-import runs automatically after the export; leave `BUDIBASE_API_KEY` empty to
-disable it.
+Configuration is done via environment variables:
 
-`BUDIBASE_APP_ID` is the primary app ID from the builder URL (`/builder/workspace/<id>/`).
-`BUDIBASE_TABLE_ID` can pin the import to an exact table instead of looking it up by name;
-this is recommended whenever duplicate table names can exist. Table IDs are visible in the
-builder URL under `/data/table/<table-id>` and must be verified separately for each app.
+- `BUDIBASE_URL`, `BUDIBASE_API_KEY` and `BUDIBASE_APP_ID` are required. The app
+  ID comes from the builder URL (`/builder/workspace/<id>/`) and should normally
+  be the development app (`app_dev_...`). If a published app ID (`app_...`) is
+  used as the primary target, a newly created table is not visible in the builder.
+- `BUDIBASE_TABLE` sets the table name (default `Health Daily`).
+  `BUDIBASE_TABLE_ID` can pin the import to an exact table instead of looking it
+  up by name; this is recommended whenever duplicate table names can exist.
+  Table IDs are visible in the builder URL under `/data/table/<table-id>` and
+  must be verified separately for each app.
+- `BUDIBASE_PROD_APP_ID` and `BUDIBASE_PROD_TABLE_ID` optionally enable a second,
+  direct import into a published production app.
+- `EXPORT_DIR` points to the gcexport output directory containing `health/`
+  (default `.`). Set `DRY_RUN=1` to preview the import without writing rows.
 
-For an automatic direct import into both development and production, configure all four
-values:
+`tools/run_daily.sh` always calls the importer. Missing required settings, a
+missing health directory or an export without health rows cause an error rather
+than a silently skipped import. To run only the export, invoke `gcexport.py`
+directly instead of `tools/run_daily.sh`.
+
+For an automatic direct import into both development and production, configure
+all four IDs:
 
 ```sh
 BUDIBASE_APP_ID=app_dev_...
@@ -328,12 +362,12 @@ BUDIBASE_PROD_APP_ID=app_...
 BUDIBASE_PROD_TABLE_ID=ta_...
 ```
 
-Dual-write requires both exact table IDs and performs **no app publish**. It writes to the
-primary app first and then directly to the published app. Each target independently creates
-missing rows and adds only missing or null fields to existing rows, so a rerun after a
-partial failure is safe and does not create duplicates. Without `BUDIBASE_PROD_APP_ID`, only
-the primary target is imported. If the export produced no health rows, the import exits with
-an error instead of finishing silently without a table.
+Dual-write requires both exact table IDs and performs **no app publish**. It
+writes to the primary app first and then directly to the published app. Each
+target independently creates missing rows and adds only missing or null fields
+to existing rows, so a rerun after a partial failure is safe and does not create
+duplicates. If neither production variable is set, only the primary target is
+imported; setting only one of them is an error.
 
 ### Monitoring Garmin API changes
 
@@ -346,14 +380,16 @@ python3 tools/api_monitor.py --probe-set public,docs --report /tmp/monitor-repor
 
 The `public` probes check the SSO sign-in page and unauthenticated connectapi behaviour. The `docs`
 probes hash the Garmin developer portal and Connect Developer Program pages (overview, Activity API,
-Health API, Personal API incl. Swagger/OpenAPI docs, Health SDKs) and compare them against
-`tools/docs_baseline.json`. The agent reviews detected changes and opens a baseline PR or an issue.
+Health API, Personal API, Personal FAQ, Swagger/OpenAPI docs and Health SDKs) and compare them against
+`tools/docs_baseline.json`. The agent reviews detected changes and opens a baseline PR for additive
+documentation changes or an issue for breaking/unclear changes. Only non-draft, mergeable PRs limited
+to `tools/docs_baseline.json` and/or `CHANGELOG.md` with green CI checks may be merged through the
+deterministic merge guard; everything else remains for the repository owner. See
+[`studio/README.md`](studio/README.md) for the architecture and deployment.
 
-The former daily NAS invocation and weekly GitHub Actions workflow are disabled to avoid duplicate
-reports. In particular, the NAS run no longer flags the activity/event `.properties` URLs, which can
-return sign-in HTML without a full web session. The Studio schedule covers only `public,docs`; the
-authenticated `auth` probes are not scheduled. They remain available for a manual check with the
-cached tokens:
+The monitor does not run on the NAS or in GitHub Actions; the former daily NAS invocation and weekly
+workflow have been removed. The Studio schedule covers only `public,docs`; the authenticated `auth`
+probes are not scheduled. They remain available for a manual check with the cached tokens:
 
 ```bash
 python3 tools/api_monitor.py --probe-set auth --tokenfile ~/.gcexport_tokens.json --dry-run
@@ -367,8 +403,8 @@ python3 tools/api_monitor.py --probe-set auth --tokenfile ~/.gcexport_tokens.jso
 
 ### Python and curl_cffi
 
-Of course, you must have Python installed to run this, any recent 3.x version should work
-(see also [Python 3.x Versions](./CONTRIBUTING.md#python-3x-versions)).
+You need Python 3.10 or newer to run this script (see also
+[Python 3.x Versions](./CONTRIBUTING.md#python-3x-versions)).
 
 The login to Garmin Connect requires the [curl_cffi](https://github.com/lexiforest/curl_cffi)
 Python package (`pip install curl_cffi`): Garmin's SSO endpoints reject requests whose
@@ -392,7 +428,7 @@ was created).
 
 If you want to see all the raw data that Garmin hands to this script, just choose the JSON export format (`-f json`); in this case only metadata is exported, no track data. With `--verbosity` (or `-v`) the script additionally saves intermediate files (e.g., the raw activity list and the profile data) for inspection.
 
-The format of the CSV export file can be customized with template files (in Properties format, see the `--template` option); three examples are included:
+The format of the CSV export file can be customized with template files (in Properties format, see the `--template` option); four examples are included:
 
 - `csv_header_default.properties` (the default) gives you the maintainer's preferred selection of columns, mainly targeted at running and hiking
 - `csv_header_all.properties` gives you all available columns, handy as starting point for your own selection
