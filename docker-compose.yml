@@ -40,6 +40,9 @@ services:
       BUDIBASE_API_KEY: "${BUDIBASE_API_KEY:-}"
       BUDIBASE_APP_ID: "${BUDIBASE_APP_ID:-}"
       BUDIBASE_TABLE: "${BUDIBASE_TABLE:-Health Daily}"
+      BUDIBASE_TABLE_ID: "${BUDIBASE_TABLE_ID:-}"
+      BUDIBASE_PROD_APP_ID: "${BUDIBASE_PROD_APP_ID:-}"
+      BUDIBASE_PROD_TABLE_ID: "${BUDIBASE_PROD_TABLE_ID:-}"
       # optional API-change monitoring (tools/api_monitor.py, run by
       # tools/run_daily.sh before every export): when GITHUB_TOKEN (a
       # fine-grained PAT with issues:write) is set, a detected Garmin API

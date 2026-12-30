@@ -51,6 +51,10 @@ agent); the older entries are the history of the upstream repository
   monitor crashed with a FileNotFoundError in the container, e.g. on `/app/json/activities-list.json`);
   a missing sample file no longer crashes the monitor and only reduces the check to the probe's
   explicit required keys
+- added: `tools/budibase_import.py` supports explicit table IDs and an optional direct
+  dual-write to a published production app (`BUDIBASE_TABLE_ID`, `BUDIBASE_PROD_APP_ID`
+  and `BUDIBASE_PROD_TABLE_ID`), avoiding ambiguous table-name lookups without requiring
+  an app publish
 - fixed: `tools/budibase_import.py` now exits with an error instead of finishing
   "successfully" without creating a table when the export contains no health rows
   (no `calendarDate` found in the health JSONs); the log now states the target app
